@@ -1,0 +1,32 @@
+/// `blood-deck-gate`: automated quality gate for generated PPTX decks.
+/// Reads the .pptx with pure-Blood ZIP/XML, outputs a JSON DeckReport on stdout;
+/// exit 0 = PASS, 1 = REJECT (findings), 2 = I/O or format error.
+namespace blood_deck_gate
+
+@derive(cli.Command)
+@cli.Command(name: "blood-deck-gate", about: "Automated quality gate for generated PPTX decks")
+pub struct Lint {
+    @cli.Command(positional: true, help: "Path to the generated .pptx file")
+    pub pptx: str,
+    @cli.Command(help: "Slide width in inches for right-margin check", default: "13.333")
+    pub slide_width: str,
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let a = cli.parse<Lint>(std.os.args())?
+        let raw = std.sys.Fs.read(a.pptx)?
+        let slides = extract_deck(raw.view_of())?
+        let width: f64 = std.num.parse_f64(a.slide_width) ?? 13.333f64
+        let rep = lint_deck(slides, width)?
+        let json = std.json.encode<DeckReport>(rep)
+        std.sys.Stdio.write_out("$json\n")?
+        if rep.verdict == "PASS" { 0u8 } else { 1u8 }
+    } catch {
+        std.sys.IoError { .. } => 2u8,
+        std.Malformed { .. } => 2u8,
+        regex.Refused { .. } => 2u8,
+        cli.Usage { message } => { std.sys.Stdio.eprintln(message); 2u8 },
+        _ => { std.sys.Stdio.eprintln("gate error: malformed deck or archive"); 2u8 },
+    }
+}

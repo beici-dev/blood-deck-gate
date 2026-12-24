@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+title: blood-deck-gate
+message: Automated quality gate for generated PPTX decks, implemented in Blood
+type: software
+authors:
+  - login: beici-dev
+license: MIT
+version: 0.1.0
+repository-code: https://github.com/beici-dev/blood-deck-gate

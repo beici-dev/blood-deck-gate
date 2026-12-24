@@ -1,0 +1,179 @@
+/// Minimal read-only PPTX extractor for the deck gate.
+/// Uses pure-Blood `pkg/zip` and `pkg/xml` (no python-pptx, no FFI, no unsafe).
+/// Extracts slide text, the conclusion title (first text shape with y < 1.60 in),
+/// speaker notes, and shape right/bottom edges in inches (1 in = 914400 EMU).
+namespace blood_deck_gate
+
+pub const EMU_PER_INCH: f64 = 914400.0
+
+pub struct Slide {
+    pub number: u64,
+    pub title: str,
+    pub title_candidates: Vec<str>,
+    pub texts: Vec<str>,
+    pub notes: str,
+    pub right_edge: f64,
+    pub bottom_edge: f64,
+}
+
+/// Joins decoded UTF-8 text tokens from one OOXML part.
+priv fn xml_texts(data: [u8]) -> Vec<str> fails { xml.Error, std.Malformed } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let out: Vec<str> = Vec.new<str>()
+    let in_t: bool = false
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                if token.kind is .StartTag && token.named(s.buffer(), "t") {
+                    in_t = true
+                } else if token.kind is .EndTag && token.named(s.buffer(), "t") {
+                    in_t = false
+                } else if token.kind is .Text && in_t {
+                    let piece: str = std.text.from_utf8_slice(token.content(s.buffer()))?
+                    out.push(piece)
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    out
+}
+
+/// Parses a numeric attribute in inches from an XML start tag (`x`, `y`, `cx`, `cy`).
+priv fn emu_in_attr(t: xml.Token, buf: [u8], name: str) -> f64 {
+    match t.attr(buf, name) {
+        .Some(attr) => {
+            let raw: str = std.text.from_utf8_slice(attr.value(buf)) ?? ""
+            (std.num.parse_f64(raw) ?? 0.0f64) / EMU_PER_INCH
+        },
+        .None => -1.0f64,
+    }
+}
+
+/// Extracts all text boxes, title, notes and safe-area geometry from one slide part.
+pub fn parse_slide(data: [u8], notes_data: [u8], number: u64) -> Slide fails { xml.Error, std.Malformed } {
+    let s = xml.Scanner.new()
+    s.push(data)
+    s.finish()
+    let texts: Vec<str> = Vec.new<str>()
+    let title: str = ""
+    let title_candidates: Vec<str> = Vec.new<str>()
+    let right_edge: f64 = 0.0f64
+    let bottom_edge: f64 = 0.0f64
+    let in_sp: bool = false
+    let in_t: bool = false
+    let sp_text: str = ""
+    let sp_x: f64 = 0.0f64
+    let sp_y: f64 = -1.0f64
+    let sp_w: f64 = 0.0f64
+    let sp_h: f64 = 0.0f64
+    loop {
+        match s.next()? {
+            .Token { token } => {
+                if token.kind is .StartTag && token.named(s.buffer(), "sp") {
+                    in_sp = true
+                    sp_text = ""
+                    sp_x = 0.0f64
+                    sp_y = -1.0f64
+                    sp_w = 0.0f64
+                    sp_h = 0.0f64
+                } else if in_sp && (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(s.buffer(), "off") {
+                    sp_x = emu_in_attr(token, s.buffer(), "x")
+                    sp_y = emu_in_attr(token, s.buffer(), "y")
+                } else if in_sp && (token.kind is .StartTag || token.kind is .EmptyTag) && token.named(s.buffer(), "ext") {
+                    sp_w = emu_in_attr(token, s.buffer(), "cx")
+                    sp_h = emu_in_attr(token, s.buffer(), "cy")
+                } else if in_sp && token.kind is .StartTag && token.named(s.buffer(), "t") {
+                    in_t = true
+                } else if in_sp && token.kind is .EndTag && token.named(s.buffer(), "t") {
+                    in_t = false
+                } else if in_sp && token.kind is .Text && in_t {
+                    sp_text.push(std.text.from_utf8_slice(token.content(s.buffer()))?)
+                } else if token.kind is .EndTag && token.named(s.buffer(), "sp") {
+                    in_sp = false
+                    let t = sp_text.trim()
+                    if t.len() > 0u64 {
+                        texts.push(t.clone())
+                        if sp_y >= 0.0f64 && sp_y < 1.60f64 && char_count(t) > 8u64 {
+                            if title.len() == 0u64 { title = t.clone() }
+                            title_candidates.push(t.clone())
+                        }
+                        if sp_y < 6.95f64 {
+                            let r = sp_x + sp_w
+                            let b = sp_y + sp_h
+                            if r > right_edge { right_edge = r }
+                            if b > bottom_edge { bottom_edge = b }
+                        }
+                    }
+                }
+            },
+            .NeedMore | .Eof => break,
+        }
+    }
+    let note_chunks = xml_texts(notes_data)?
+    let notes: str = ""
+    for chunk in note_chunks { notes.push(chunk) }
+    Slide {
+        number,
+        title,
+        title_candidates,
+        texts,
+        notes: notes.trim().clone(),
+        right_edge,
+        bottom_edge,
+    }
+}
+
+/// Reads every `ppt/slides/slideN.xml` (contiguous from 1) and its notes part.
+pub fn extract_deck(raw: [u8]) -> Vec<Slide> fails { zip.Error, xml.Error, std.Malformed } {
+    let opts = zip.Options.default()
+    let archive = zip.Archive.from_bytes(raw)?
+    let slides: Vec<Slide> = Vec.new<Slide>()
+    let n: u64 = 1u64
+    while archive.find("ppt/slides/slide$n.xml") is .Some(_) {
+        let data = archive.bytes("ppt/slides/slide$n.xml", opts)?
+        let note_path = "ppt/notesSlides/notesSlide$n.xml"
+        let notes: Vec<u8> = match archive.find(note_path) {
+            .Some(_) => archive.bytes(note_path, opts)?,
+            .None => [],
+        }
+        slides.push(parse_slide(data.view_of(), notes.view_of(), n)?)
+        n += 1u64
+    }
+    if slides.is_empty() { fail xml.Error.Truncated { at: 0u64 } }
+    slides
+}
+
+test "xml_texts joins a:t elements" {
+    let doc = b"<p:txBody><a:r><a:t>VMS </a:t></a:r><a:r><a:t>models</a:t></a:r></p:txBody>"
+    let parts = xml_texts(doc)?
+    assert parts == ["VMS ", "models"]
+}
+
+test "parse_slide reads title, text and notes" {
+    let slide = b"<p:sld><p:sp><p:spPr><a:xfrm><a:off x=\"914400\" y=\"457200\"/><a:ext cx=\"5486400\" cy=\"457200\"/></a:xfrm></p:spPr><p:txBody><a:r><a:t>Conclusion title</a:t></a:r></p:txBody></p:sp><p:sp><p:spPr><a:xfrm><a:off x=\"914400\" y=\"1828800\"/><a:ext cx=\"7315200\" cy=\"2743200\"/></a:xfrm></p:spPr><p:txBody><a:r><a:t>Body text</a:t></a:r></p:txBody></p:sp></p:sld>"
+    let notes = b"<p:notes><p:txBody><a:r><a:t>spoken notes</a:t></a:r></p:txBody></p:notes>"
+    let s = parse_slide(slide, notes, 2u64)?
+    assert s.number == 2u64
+    assert s.title == "Conclusion title"
+    assert s.title_candidates.len() == 1u64
+    assert s.texts.len() == 2u64
+    assert s.notes == "spoken notes"
+    assert s.right_edge == 9.0f64
+    assert s.bottom_edge == 5.0f64
+}
+
+test "diag emu attr" {
+    let s = xml.Scanner.new()
+    s.push(b"<a:off x=\"914400\" y=\"457200\"/>")
+    s.finish()
+    match s.next()? {
+        .Token { token } => {
+            assert emu_in_attr(token, s.buffer(), "x") == 1.0f64
+            assert emu_in_attr(token, s.buffer(), "y") == 0.5f64
+        },
+        _ => assert false,
+    }
+}

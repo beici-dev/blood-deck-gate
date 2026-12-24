@@ -1,0 +1,27 @@
+name: blood verify
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.22
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz
+          curl -fsSLO https://github.com/anomalyco/blood/releases/download/v0.0.22/SHA256SUMS.txt
+          grep '  blood-0.0.22-linux-x86_64.tar.gz$' SHA256SUMS.txt | sha256sum -c -
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf blood-0.0.22-linux-x86_64.tar.gz -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: Build and test
+        env:
+          BLOOD_CC: clang
+        run: |
+          blood pkg fetch
+          blood test
+          blood check
+          blood build -o blood-deck-gate
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blood-deck-gate-linux
+          path: blood-deck-gate

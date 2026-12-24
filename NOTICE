@@ -1,0 +1,7 @@
+blood-deck-gate
+Copyright 2026 beici-dev
+
+This product includes rules ported from INK-Q/paper-seminar-deck
+(MIT License), specifically scripts/lint_deck.py (title length and
+question checks, speaker-notes check, raw LaTeX and punctuation checks,
+academic phrasing table, acronym first-appearance audit, safe-area rules).

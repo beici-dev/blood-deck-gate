@@ -1,0 +1,6 @@
+Package {
+    name: "blood_deck_gate"
+    version: "0.1.0"
+    entry: "blood_deck_gate.main"
+    deps: [Dep { name: "zip", source: .Blood }, Dep { name: "xml", source: .Blood }, Dep { name: "regex", source: .Blood }]
+}
